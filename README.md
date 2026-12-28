@@ -1,80 +1,51 @@
-# Quant ML Research Workflow Demo
+# Quant ML Research · 金融機器學習研究流程
 
-這是一個使用**合成資料**的金融機器學習研究範例，整理我在台股機器學習研究中使用的部分流程，包括資料時間對齊、rolling training、回測與防止未來資訊洩漏的測試。
+以合成股票資料示範如何限制訓練時可用的資料、在報酬到期前檢查訊號，並將排名轉成有單檔上限的投組權重。[台股歷史研究與圖表 ↗](https://github.com/sean33885566/quant-portfolio)
 
-它不是交易建議，不包含真實市場資料，也不宣稱 demo 能在真實市場獲利。
+[LightGBM 與模型追蹤](docs/model_monitor.md) · [時間切分](src/quant_ml_research/validation.py) · [投組與成本](src/quant_ml_research/portfolio.py) · [測試案例](tests/test_prediction_availability.py)
 
-## Why this repository exists
+## 從預測到評估
 
-金融 ML 最常見的錯誤不是模型無法 fit，而是：
+|時點|處理方式|程式證據|
+|---|---|---|
+|月末預測|剔除未到期的訓練標籤。若本批特徵晚到或缺可得日，停止預測。|[預測批檢查](tests/test_prediction_availability.py)|
+|下一個觀察日|比較排名前一成與全體的報酬，拆分市值風格及剩餘差異。|[LightGBM 回放](examples/model_monitor.py)|
+|整批結果到期後|計算 RankIC。另做反例測試，改寫未來報酬並確認舊分數不變。|[追蹤與時序測試](tests/test_model_monitor.py)|
 
-- 特徵在 signal date 當下尚不可得。
-- overlapping label 尚未成熟就進入 train set。
-- 使用完整 OOS 分布選 threshold。
-- 只報預測指標，忽略 benchmark、成本、容量與現金。
-- 把研究 artifact 當成 live／production 證據。
+合成資料由固定亂數種子產生，不需串接外部服務。私人台股資料、模型與歷史績效不在此範例中。
 
-本 repo 以可執行測試呈現這些邊界。公開版本使用合成資料，不包含付費資料或真實交易結果。
+## 兩個可執行範例
 
-Public executable demo uses Ridge as a minimal baseline for temporal-validation controls; the historical research described in the portfolio primarily used LightGBM.
+使用 Python 3.10 以上。合成面板使用月末頻率 `ME`，請搭配 pandas 2.2 以上。以下指令在儲存庫根目錄執行。
 
-## Pipeline
-
-```mermaid
-flowchart LR
-  A[Synthetic PIT panel] --> B[Availability checks]
-  B --> C[Maturity-aware walk-forward]
-  C --> D[Train-only transform]
-  D --> E[Ridge baseline]
-  E --> F[Benchmark-relative tilt]
-  F --> G[Legal-friction replay]
-  G --> H[Strict JSON + provenance]
+```text
+python -m pip install -e ".[dev,monitor]"
+python scripts/run_demo.py
+python examples/model_monitor.py
 ```
 
-## Quick start
+**Ridge 基準**　[主流程](src/quant_ml_research/demo.py) 逐月選取已成熟的資料，在訓練集上標準化，依模型分數調整市值權重，再計算交易摩擦。輸出包含預測筆數、權重誤差與檔案雜湊。
 
-```powershell
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install -e '.[dev]'
-python scripts/run_demo.py
-pytest -q
+同分使用平均名次。所有股票同分且上限未觸及時，維持市值權重。單檔達上限後，只把剩餘權重分給尚有空間的股票。成本以相鄰兩期的目標權重差估算，含首期買入與退出名單的賣出，未模擬期間價格漂移、滑價或期末清倉。
+
+**LightGBM 追蹤**　[範例解讀](docs/model_monitor.md) 說明三個月末預測批次。觀察日的 `rankic_next_close` 為 `null`，報酬到期後才有 `rankic_after_maturity`。這個例子展示評估時序，沒有檢驗提前預警的準確度。
+
+## 研究檢查
+
+```text
+python -m pytest -q tests/test_validation.py tests/test_prediction_availability.py
+python -m pytest -q tests/test_model_monitor.py tests/test_portfolio.py
 python scripts/publication_guard.py .
 ```
 
-或直接執行：
+- [標籤成熟與訓練集轉換](tests/test_validation.py)　確認訓練資料早於預測日。
+- [投組限制](tests/test_portfolio.py)　檢查權重上限、權重加總與成本。
+- [排名工具](examples/rank_signals.py)　檢查自備分數的時區、可得時間及欄位，不附個股訊號。
 
-```powershell
-cmd /c '.\scripts\release_check.bat'
-```
+時間切分保留原有的唯一整數索引。訓練只使用訊號當時可取得的特徵，以及在預測前已到期的標籤。追蹤範例用日期時間型別比較時點，並用 `stock_id` 對齊分數與報酬。詳見[輸入格式與檢查方式](docs/model_monitor.md)。
 
-`release_check.ps1` 也保留給允許 PowerShell scripts 的環境；Windows 預設限制 script execution 時請使用 BAT。
+上游填報的資料時間、股票名單的完整性與實際成交條件仍需分別查核。
 
-## Repository map
+## 使用範圍
 
-- `src/quant_ml_research/`：合成資料、時序切分、ridge baseline、投組與成本。
-- `tests/`：future-information、預測期間檢查、train-only transform、成本與約束測試。
-- `docs/research_design.md`：證據層與研究設計。
-- `docs/data_quality_audit.md`：資料品質稽核案例。
-- `docs/intraday_validation_controls.md`：日內時間一致性、門檻校準與成交條件驗證。
-- `scripts/publication_guard.py`：發布前秘密／資料檔／個人路徑掃描，只回報規則與路徑，不印出疑似秘密值。
-
-## Evidence status
-
-| Component | Meaning |
-|---|---|
-| Synthetic demo and unit tests | 可在乾淨環境重跑 |
-| Historical Taiwan-equity research described in docs | 僅描述研究方法與限制，不附授權資料 |
-| Deployable alpha / live trading | 本 repo 不作此宣稱 |
-
-## Public-data boundary
-
-所有輸入均由 `make_synthetic_panel()` 產生。本 repo 不包含付費資料、真實證券預測、模型 checkpoint、token、個資或原始研究工作區。
-
-## License
-
-目前未採用 open-source license；公開內容保留著作權，供作品集與技術審閱使用。
-
-## Quant ML Portfolio
-
-[查看完整 Quant ML Portfolio](https://github.com/sean33885566/quant-portfolio)
+本儲存庫保留著作權，供作品展示與技術審閱，目前未採用開放原始碼授權條款。
