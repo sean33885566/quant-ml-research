@@ -1,47 +1,23 @@
-# 營收修訂與歷史回測
+# Financial data quality audit
 
-在這個合成案例中，某公司首次公布營收 **100**，三天後修訂為 **120**。若每次回測都取最新版本，模型在 2 月底就會讀到 3 月才公布的數字。
+This public case is deliberately vendor-neutral and uses no licensed records.
 
-[查詢程式](../src/quant_ml_research/revenue_vintages.py) · [反例測試](../tests/test_revenue_vintages.py) · [回到研究流程](../README.md)
+## Failure modes
 
-## 同一筆營收，在兩個系統何時可見
+- A field changes from year-to-date to single-period semantics.
+- Restated history silently changes prior values.
+- An adjusted-price jump is confused with a cash-payment date.
+- Publication date is replaced by fiscal-period end date.
+- Missing values are filled with statistics estimated from future rows.
 
-兩次公告均在台灣時間 16:00 發布，資料供應商於 18:00 更新，本機於 19:00 完成入庫。表中數值代表各時點查到的 2019 年 12 月營收。
+## Controls
 
-|查詢時間（2020 年）|供應商可查|本機可用|
-|---|---:|---:|
-|02/28 17:00|尚無資料|尚無資料|
-|02/28 18:00|100|尚無資料|
-|02/28 19:00|100|100|
-|**03/02 18:00**|**120**|**100**|
-|03/02 19:00|120|120|
+1. Define a schema contract with unit, frequency, semantics and availability timestamp.
+2. Require unique entity-date keys and explicit restatement policy.
+3. Reconcile corporate actions against raw and adjusted prices.
+4. Fit all transformations inside each training fold.
+5. Store source version and content hashes.
+6. Stop the pipeline when an invariant fails; never silently coerce the input.
 
-**3 月 2 日 18:00，供應商已更新，本機仍保留初值。** 此時查詢供應商會得到 120，重建本機模型當時的輸入則應使用 100。
+The repository tests demonstrate the availability, maturity and train-only transformation controls with synthetic data.
 
-## 查詢規則與驗證
-
-程式先比對公司與資料期間，再依查詢來源排除尚未提供或尚未入庫的版本。以查詢時點為界，剛好到達的版本可用。符合條件的版本中，取修訂序號最大的一筆。若沒有符合條件的版本，回傳空值，保留「尚無資料」與「營收為零」的差別。
-
-|測試情境|預期結果|
-|---|---|
-|把尚未公布的修訂值改為 999，並調換資料順序|2 月底查到的營收仍為 100|
-|供應商晚一微秒才提供初值|查詢當下仍無資料|
-|混入另一家公司或另一月份的營收|原查詢結果不變|
-|同一公司、同一期間出現重複的可用版本號|停止查詢並指出重複版本|
-|本機入庫時間早於供應商提供時間|拒絕該次本機查詢|
-
-## 重現表格與測試
-
-在儲存庫根目錄執行。輸出中的 `Vendor` 與 `Local` 分別對應供應商與本機，`-` 代表尚無資料。
-
-```text
-python -m pip install -e ".[dev]"
-python -m quant_ml_research.revenue_vintages
-python -m pytest -q tests/test_revenue_vintages.py
-```
-
-## 實際資料的延伸檢查
-
-實際處理財務資料時，還要區分單季與累計值、核對股務事件與還原價格、保存來源版本與檔案雜湊。填補缺值與標準化使用的統計量只應從訓練資料估算。
-
-重建真實資料管線時，需保留各次修訂內容與相應的時間紀錄。模型訓練另見[特徵可得性與標籤到期測試](../tests/test_validation.py)。
