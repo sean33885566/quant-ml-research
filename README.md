@@ -2,7 +2,7 @@
 
 以合成股票資料示範如何限制訓練時可用的資料、在報酬到期前檢查訊號，並將排名轉成有單檔上限的投組權重。
 
-[台股歷史研究與圖表 ↗](https://github.com/sean33885566/quant-portfolio/tree/review/taiwan-quant-research)
+[台股歷史研究與圖表 ↗](https://github.com/sean33885566/quant-portfolio/tree/main)
 
 [LightGBM 與模型追蹤](docs/model_monitor.md) · [時間切分](src/quant_ml_research/validation.py) · [投組與成本](src/quant_ml_research/portfolio.py) · [測試案例](tests/test_prediction_availability.py)
 
