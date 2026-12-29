@@ -2,7 +2,7 @@
   "status": "SYNTHETIC_ENGINEERING_DEMO_ONLY",
   "fold_count": 46,
   "prediction_rows": 3680,
-  "mean_one_way_legal_friction_fraction": 0.00018785563357458273,
+  "mean_rebalance_friction_fraction": 0.00018782793742522618,
   "max_weight_sum_error": 2.220446049250313e-16,
-  "prediction_sha256": "b6bdc4e4d14fdf71e9a5c68bd838e45c4f332bbba206c8db91ed7ac96c82a4b4"
+  "prediction_sha256": "6592c1d979d219e9b5566d0c3b51c2b14af791c590d666f054d1e8e55c2b0246"
 }

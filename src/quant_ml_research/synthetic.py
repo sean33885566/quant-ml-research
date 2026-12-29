@@ -13,6 +13,8 @@ def make_synthetic_panel(
     horizon_months: int = 2,
     seed: int = 7,
 ) -> pd.DataFrame:
+    if not isinstance(horizon_months, int) or isinstance(horizon_months, bool) or horizon_months < 1:
+        raise ValueError("horizon_months must be a positive integer")
     if periods <= horizon_months + 12:
         raise ValueError("periods must leave enough history and mature labels")
     if stocks < 10:

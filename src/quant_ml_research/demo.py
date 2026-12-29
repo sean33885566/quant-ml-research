@@ -17,6 +17,16 @@ from .validation import build_walk_forward_folds
 FEATURES = ["feature_momentum", "feature_quality"]
 
 
+def rebalance_cost(previous: dict[str, float], target: dict[str, float]) -> float:
+    """Trade from the prior target, assuming no price drift. Include exited names."""
+    universe = sorted(previous.keys() | target.keys())
+    if not universe:
+        return 0.0  # Both positions are explicitly empty.
+    before = np.array([previous.get(asset, 0.0) for asset in universe])
+    after = np.array([target.get(asset, 0.0) for asset in universe])
+    return legal_friction_cost(before, after)
+
+
 def run_demo(output_dir: str | Path = "artifacts/demo") -> dict[str, object]:
     output = Path(output_dir)
     output.mkdir(parents=True, exist_ok=True)
@@ -34,10 +44,9 @@ def run_demo(output_dir: str | Path = "artifacts/demo") -> dict[str, object]:
         weights = construct_cap_tilt(predict, active_gross=0.10, max_weight=0.12)
         predict = predict.merge(weights, on="stock_id", how="left", validate="one_to_one")
 
-        previous = np.array([previous_by_stock.get(stock_id, 0.0) for stock_id in predict["stock_id"]])
-        target = predict["target_weight"].to_numpy(dtype=float)
-        costs.append(legal_friction_cost(previous, target))
-        previous_by_stock = dict(zip(predict["stock_id"], target, strict=True))
+        target = dict(zip(predict["stock_id"], predict["target_weight"], strict=True))
+        costs.append(rebalance_cost(previous_by_stock, target))
+        previous_by_stock = target
         predictions.append(
             predict[["signal_date", "stock_id", "score", "benchmark_weight", "target_weight"]]
         )
@@ -49,7 +58,7 @@ def run_demo(output_dir: str | Path = "artifacts/demo") -> dict[str, object]:
         "status": "SYNTHETIC_ENGINEERING_DEMO_ONLY",
         "fold_count": len(folds),
         "prediction_rows": len(combined),
-        "mean_one_way_legal_friction_fraction": float(np.mean(costs)),
+        "mean_rebalance_friction_fraction": float(np.mean(costs)),
         "max_weight_sum_error": float(
             combined.groupby("signal_date")["target_weight"].sum().sub(1.0).abs().max()
         ),
