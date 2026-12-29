@@ -1,92 +1,115 @@
-"""合成營收修訂案例。按供應商可得時間還原單一公司的資料版本。
+"""按查詢時間還原同一公司、同一期間的營收。範例僅使用合成資料。
 
-同一資料期可能有多次修訂，revision_id 越大代表越新的版本。
-本例用 available_at 判斷當時供應商提供的版本。ingested_at 只用於檢查
-時間順序，不能據此推論本機已在決策前完成入庫。
-執行範例與反例請見 tests/test_revenue_vintages.py。
+執行 python -m quant_ml_research.revenue_vintages 比較供應商與本機紀錄。
 """
+
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
-from hashlib import sha256
-import json
+from datetime import date, datetime
 import math
-
-
-class ContractError(ValueError):
-    pass
-
-
-def day(raw: str) -> date:
-    try:
-        value = date.fromisoformat(raw)
-        if value.isoformat() != raw:
-            raise ValueError()
-        return value
-    except (ValueError, TypeError):
-        raise ContractError("INVALID_DATE") from None
+import re
+from typing import Literal
 
 
 def timestamp(raw: str) -> datetime:
-    try:
-        value = datetime.fromisoformat(raw)
-        if value.tzinfo is None or value.utcoffset() != timedelta(hours=8):
-            raise ValueError()
-        return value
-    except (ValueError, TypeError):
-        raise ContractError("EXPLICIT_TAIPEI_OFFSET_REQUIRED") from None
+    """使用明確的台灣時間，避免截斷微秒後誤判可用時間。"""
+    if not isinstance(raw, str) or not re.fullmatch(
+        r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{6})?\+08:00", raw
+    ):
+        raise ValueError("Expected local timestamp with +08:00 offset")
+    return datetime.fromisoformat(raw)
 
 
-def check_source(metadata: dict, payload: bytes) -> None:
-    if metadata.get("kind") != "SYNTHETIC_FIXTURE" or metadata.get("proof_scope") != "SYNTHETIC_TEST_ONLY":
-        raise ContractError("SOURCE_NOT_SYNTHETIC_PROVEN")
-    if sha256(payload).hexdigest() != metadata.get("source_sha256"):
-        raise ContractError("SOURCE_HASH_CONFLICT")
-    for name in ("producer_sha256", "proof_sha256"):
-        digest = metadata.get(name)
-        if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
-            raise ContractError("SOURCE_PROVENANCE_MISSING")
-    if metadata.get("classification_mode") not in ("NOT_CLASSIFICATION", "PIT_VINTAGES"):
-        raise ContractError("STATIC_CLASSIFICATION_IS_NOT_PIT")
+def period_end(raw: str) -> date:
+    if not isinstance(raw, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw):
+        raise ValueError("Expected period end as YYYY-MM-DD")
+    return date.fromisoformat(raw)
 
 
-def as_of(records: list[dict], freeze_raw: str, d0_raw: str, metadata: dict, payload: bytes) -> dict:
-    check_source(metadata, payload)
+def as_of(
+    records: list[dict],
+    *,
+    company: str,
+    period: str,
+    as_of_time: str,
+    source: Literal["vendor", "local"],
+) -> dict | None:
+    """回傳指定來源當時已提供的最高修訂版。尚無資料時回傳 None。
+
+    同一公司與期間的版本號遞增。先定位公司、期間與時間，再驗證可用版本。
+    缺少識別欄位或無法判別時點時，停止查詢。
+    """
+    if source not in ("vendor", "local"):
+        raise ValueError("Choose vendor or local")
+    if not isinstance(company, str) or not company.strip():
+        raise ValueError("Missing company")
+    cutoff = timestamp(as_of_time)
+    observed = period_end(period)
+    if observed > cutoff.date():
+        raise ValueError("Period ends after query date")
+
+    versions = {}
     for row in records:
-        if isinstance(row, dict) and "value" in row and (row["value"] is None or type(row["value"]) not in (int, float) or not math.isfinite(row["value"])):
-            raise ContractError("MISSING_OR_NONFINITE_FEATURE")
-    # Bind the actual parsed records to the verified fixture bytes.
-    if records != json.loads(payload):
-        raise ContractError("RECORD_PAYLOAD_CONFLICT")
-    freeze, d0 = timestamp(freeze_raw), day(d0_raw)
-    eligible: dict[tuple[str, str], dict] = {}
-    identities = set()
-    for row in records:
-        required = {"feature_id", "observation_date", "release_at", "available_at", "ingested_at", "revision_id", "vintage_id", "value"}
-        if not isinstance(row, dict) or not required <= row.keys() or not isinstance(row["feature_id"], str) or not row["feature_id"]:
-            raise ContractError("FEATURE_SCHEMA_INVALID")
-        observed = day(row["observation_date"])
-        release = timestamp(row["release_at"])
-        available = timestamp(row["available_at"])
-        ingested = timestamp(row["ingested_at"])
-        revision = row["revision_id"]
-        if type(revision) is not int or revision < 0 or not row.get("vintage_id"):
-            raise ContractError("REVISION_ID_INVALID")
-        if not (release <= available <= ingested):
-            raise ContractError("AVAILABILITY_BEFORE_RELEASE_OR_INGEST")
-        identity = (row["feature_id"], row["observation_date"], revision)
-        if identity in identities:
-            raise ContractError("DUPLICATE_REVISION")
-        identities.add(identity)
-        if row["value"] is None or type(row["value"]) not in (int, float) or not math.isfinite(row["value"]):
-            raise ContractError("MISSING_OR_NONFINITE_FEATURE")
-        if observed > d0:
-            raise ContractError("OBSERVATION_AFTER_D0")
-        if available > freeze:
+        if not isinstance(row, dict):
+            raise ValueError("Expected a revenue record")
+        if not isinstance(row.get("company"), str) or not row["company"].strip():
+            raise ValueError("Missing company")
+        if row["company"] != company or period_end(row.get("period")) != observed:
             continue
-        key = (row["feature_id"], row["observation_date"])
-        if key not in eligible or revision > eligible[key]["revision_id"]:
-            eligible[key] = dict(row)
-    if not eligible:
-        raise ContractError("NO_AVAILABLE_VINTAGE")
-    return {f"{feature}@{observed}": row for (feature, observed), row in sorted(eligible.items())}
+
+        available = timestamp(row.get("available_at"))
+        if available > cutoff:
+            continue
+        published = timestamp(row.get("release_at"))
+        if observed > published.date() or published > available:
+            raise ValueError("Invalid publication or vendor time")
+        if source == "local":
+            ingested = timestamp(row.get("ingested_at"))
+            if ingested < available:
+                raise ValueError("Ingestion precedes vendor availability")
+            if ingested > cutoff:
+                continue
+
+        revision = row.get("revision_id")
+        if type(revision) is not int or revision < 1:
+            raise ValueError("Expected a positive revision number")
+        if revision in versions:
+            raise ValueError("Duplicate revision")
+        value = row.get("value")
+        if type(value) not in (int, float) or not math.isfinite(value):
+            raise ValueError("Expected finite numeric revenue")
+        versions[revision] = value
+
+    if not versions:
+        return None
+    latest = max(versions)
+    return {"revision_id": latest, "value": versions[latest]}
+
+
+SAMPLE = [
+    dict(company="A", period="2019-12-31", revision_id=1, value=100,
+         release_at="2020-02-28T16:00:00+08:00",
+         available_at="2020-02-28T18:00:00+08:00",
+         ingested_at="2020-02-28T19:00:00+08:00"),
+    dict(company="A", period="2019-12-31", revision_id=2, value=120,
+         release_at="2020-03-02T16:00:00+08:00",
+         available_at="2020-03-02T18:00:00+08:00",
+         ingested_at="2020-03-02T19:00:00+08:00"),
+]
+
+
+def main() -> None:
+    print("Time (+08:00)      Vendor   Local")
+    for day, hours in [("2020-02-28", (17, 18, 19)), ("2020-03-02", (18, 19))]:
+        for hour in hours:
+            at = f"{day}T{hour}:00:00+08:00"
+            values = []
+            for source in ("vendor", "local"):
+                row = as_of(SAMPLE, company="A", period="2019-12-31",
+                            as_of_time=at, source=source)
+                values.append("-" if row is None else row["value"])
+            print(f"{day} {hour}:00 {values[0]:>8} {values[1]:>7}")
+
+
+if __name__ == "__main__":
+    main()
